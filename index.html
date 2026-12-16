@@ -2,8 +2,8 @@
 <html lang="tr">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>TAPINAK KAÇIŞI: EFSANE</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title></title>
     <meta name="theme-color" content="#0b0719">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
@@ -39,11 +39,16 @@
             -webkit-tap-highlight-color: transparent;
         }
         html, body {
+            position: fixed;
+            inset: 0;
             margin: 0;
             padding: 0;
             width: 100%;
             height: 100dvh;
             overflow: hidden;
+            overscroll-behavior: none;
+            overscroll-behavior-y: none;
+            touch-action: none;
             background-color: var(--bg-obsidian);
             font-family: 'Plus Jakarta Sans', sans-serif;
             color: #f8fafc;
@@ -3482,17 +3487,38 @@
             else if (e.code === 'Escape' || e.code === 'KeyP') togglePauseState();
         });
 
+        function enterFullscreenSafe() {
+            try {
+                const el = document.documentElement;
+                if (!document.fullscreenElement && el.requestFullscreen) {
+                    el.requestFullscreen().catch(() => {});
+                }
+            } catch (_) {}
+        }
+
+        window.addEventListener('scroll', () => {
+            if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0);
+        }, { passive: true });
+
+        document.addEventListener('touchmove', (e) => {
+            if (e.target.closest('.shop-scroll-container') || e.target.closest('.modal-scroll')) return;
+            e.preventDefault();
+        }, { passive: false });
+
         let touchX0 = 0, touchY0 = 0, swipeDone = false;
-        canvasContainer.addEventListener('touchstart', (e) => {
+        document.addEventListener('touchstart', (e) => {
+            enterFullscreenSafe();
+            if (e.target.closest('.shop-scroll-container') || e.target.closest('.modal-scroll') || e.target.closest('button') || e.target.closest('input')) return;
             if (e.touches.length > 0) {
                 touchX0 = e.touches[0].clientX;
                 touchY0 = e.touches[0].clientY;
                 swipeDone = false;
             }
-        }, { passive: true });
+        }, { passive: false });
 
-        canvasContainer.addEventListener('touchmove', (e) => {
+        document.addEventListener('touchmove', (e) => {
             if (state !== 'PLAYING' || swipeDone || e.touches.length === 0) return;
+            if (e.target.closest('.shop-scroll-container') || e.target.closest('.modal-scroll')) return;
             const dx = e.touches[0].clientX - touchX0;
             const dy = e.touches[0].clientY - touchY0;
             if (Math.abs(dx) > 22 || Math.abs(dy) > 22) {
@@ -3503,7 +3529,7 @@
                     dy < 0 ? doJump() : doSlide();
                 }
             }
-        }, { passive: true });
+        }, { passive: false });
 
         function refreshHUD() {
             const scoreStr = Math.floor(runScore).toString().padStart(6, '0');
@@ -4106,4 +4132,4 @@
         });
 </script>
 </body>
-                </html>
+                                                                                          </html>

@@ -4130,6 +4130,505 @@
                 togglePauseState();
             }
         });
+               // =====================================================================
+        // 16. FIREBASE AUTHENTICATION & FIRESTORE ENTEGRASYONU
+        // =====================================================================
+        const firebaseConfig = {
+            apiKey: "BURAYA_API_KEY_GELECEK",
+            authDomain: "BURAYA_AUTH_DOMAIN_GELECEK",
+            projectId: "BURAYA_PROJECT_ID_GELECEK",
+            storageBucket: "BURAYA_STORAGE_BUCKET_GELECEK",
+            messagingSenderId: "BURAYA_SENDER_ID_GELECEK",
+            appId: "BURAYA_APP_ID_GELECEK"
+        };
+
+        const fbApp = initializeApp(firebaseConfig);
+        const auth = getAuth(fbApp);
+        const db = getFirestore(fbApp);
+
+        let fbCurrentUid = null;
+        let fbReady = false;
+        let fbIgnoreNextAuth = false;
+        let lastLbFetchTs = 0;
+
+        window._fbCurrentUid = null;
+        window._fbRemotePlayers = [];
+
+        function translateAuthError(code) {
+            switch (code) {
+                case 'auth/email-already-in-use':
+                    return 'Bu e-posta zaten kayıtlı. Giriş Yap sekmesini dene.';
+                case 'auth/invalid-credential':
+                case 'auth/wrong-password':
+                case 'auth/user-not-found':
+                    return 'E-posta veya şifre hatalı.';
+                case 'auth/weak-password':
+                    return 'Şifre en az 6 karakter olmalıdır.';
+                case 'auth/invalid-email':
+                    return 'Lütfen geçerli bir e-posta adresi girin.';
+                case 'auth/operation-not-allowed':
+                    return 'Firebase Console üzerinden E-posta/Şifre girişini aktif et.';
+                case 'auth/too-many-requests':
+                    return 'Çok fazla deneme yapıldı. Biraz bekleyip tekrar dene.';
+                default:
+                    return 'Giriş/Kayıt sırasında hata oluştu. Bilgilerini kontrol et.';
+            }
+        }
+
+        async function saveSessionToFirestore(force = false) {
+            if (!force || !fbCurrentUid) return;
+            try {
+                const userRef = doc(db, 'users', fbCurrentUid);
+                await setDoc(userRef, {
+                    skor: Math.floor(currentSession.highScore || 0),
+                    bestDist: Math.floor(currentSession.bestDist || 0),
+                    coins: Math.floor(currentSession.coins || 0),
+                    username: String(currentSession.username || 'Misafir Kaşif').slice(0, 18),
+                    provider: currentSession.provider || 'Misafir',
+                    isRegistered: Boolean(currentSession.isRegistered),
+                    selectedSkin: currentSession.selectedSkin || 'ege',
+                    unlockedSkins: currentSession.unlockedSkins || ['ege'],
+                    gearCharges: currentSession.gearCharges || {},
+                    equippedGear: currentSession.equippedGear || null,
+                    quests: currentSession.quests || createDefaultQuests(),
+                    lastFreeWheelTs: currentSession.lastFreeWheelTs || 0,
+                    clientUpdatedAt: currentSession.clientUpdatedAt || Date.now(),
+                    updatedAt: serverTimestamp()
+                }, { merge: true });
+            } catch (err) {
+                console.error('Firestore kayıt hatası:', err);
+            }
+        }
+
+        async function loadSessionFromFirestore(uid, forceFromCloud = false) {
+            try {
+                const userRef = doc(db, 'users', uid);
+                const snap = await getDoc(userRef);
+
+                if (snap.exists()) {
+                    const data = snap.data();
+                    const cloudScore = Number(data.skor) || 0;
+                    const cloudDist = Number(data.bestDist) || 0;
+                    const cloudTime = Number(data.clientUpdatedAt) || 0;
+                    const localTime = Number(currentSession.clientUpdatedAt) || 0;
+
+                    if (forceFromCloud) {
+                        currentSession.id = uid;
+                        currentSession.username = String(data.username || currentSession.username || 'Oyuncu').replace(/[<>]/g, '').slice(0, 18);
+                        currentSession.email = (auth.currentUser && auth.currentUser.email) ? auth.currentUser.email : (currentSession.email || '');
+                        currentSession.provider = data.provider || 'E-posta';
+                        currentSession.isRegistered = Boolean(auth.currentUser && !auth.currentUser.isAnonymous);
+                        currentSession.highScore = cloudScore;
+                        currentSession.bestDist = cloudDist;
+                        if (typeof data.coins === 'number') currentSession.coins = data.coins;
+                        if (data.selectedSkin) currentSession.selectedSkin = data.selectedSkin;
+                        if (Array.isArray(data.unlockedSkins) && data.unlockedSkins.length > 0) {
+                            currentSession.unlockedSkins = data.unlockedSkins;
+                        }
+                        if (data.gearCharges && typeof data.gearCharges === 'object') currentSession.gearCharges = data.gearCharges;
+                        currentSession.equippedGear = data.equippedGear || null;
+                        if (Array.isArray(data.quests) && data.quests.length === 3) currentSession.quests = data.quests;
+                        if (typeof data.lastFreeWheelTs === 'number') currentSession.lastFreeWheelTs = data.lastFreeWheelTs;
+                        currentSession.clientUpdatedAt = cloudTime || Date.now();
+                    } else {
+                        currentSession.highScore = Math.max(currentSession.highScore || 0, cloudScore);
+                        currentSession.bestDist = Math.max(currentSession.bestDist || 0, cloudDist);
+                        if (Array.isArray(data.unlockedSkins)) {
+                            currentSession.unlockedSkins = Array.from(new Set([...(currentSession.unlockedSkins || ['ege']), ...data.unlockedSkins]));
+                        }
+                        if (cloudTime > localTime) {
+                            if (typeof data.coins === 'number') currentSession.coins = data.coins;
+                            if (data.username) currentSession.username = String(data.username).replace(/[<>]/g, '').slice(0, 18);
+                            if (data.selectedSkin) currentSession.selectedSkin = data.selectedSkin;
+                            if (data.gearCharges && typeof data.gearCharges === 'object') currentSession.gearCharges = data.gearCharges;
+                            currentSession.equippedGear = data.equippedGear || null;
+                            if (Array.isArray(data.quests) && data.quests.length === 3) currentSession.quests = data.quests;
+                            if (typeof data.lastFreeWheelTs === 'number') currentSession.lastFreeWheelTs = data.lastFreeWheelTs;
+                            currentSession.clientUpdatedAt = cloudTime;
+                        }
+                    }
+
+                    localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(currentSession));
+                    applyCostumeAndGear(currentSession.selectedSkin, currentSession.equippedGear);
+                    updateHomeProfileUI();
+
+                    if (!forceFromCloud && (Math.floor(currentSession.highScore) > cloudScore || typeof data.skor !== 'number')) {
+                        await saveSessionToFirestore(true);
+                    }
+                } else {
+                    await saveSessionToFirestore(true);
+                }
+            } catch (err) {
+                console.error('Firestore okuma hatası:', err);
+            }
+        }
+
+        async function refreshRemoteLeaderboard(force = false) {
+            const now = Date.now();
+            if (!force && now - lastLbFetchTs < 15000) return;
+            lastLbFetchTs = now;
+            try {
+                const q = query(collection(db, 'users'), orderBy('skor', 'desc'), limit(25));
+                const snap = await getDocs(q);
+                const list = [];
+                snap.forEach((docSnap) => {
+                    const d = docSnap.data();
+                    list.push({
+                        id: docSnap.id,
+                        name: String(d.username || 'Kaşif').replace(/[<>]/g, '').slice(0, 18),
+                        provider: String(d.provider || 'Misafir').replace(/[<>]/g, ''),
+                        score: Number(d.skor) || 0,
+                        dist: Number(d.bestDist) || 0,
+                        skin: d.selectedSkin || 'ege',
+                        isMe: false
+                    });
+                });
+                window._fbRemotePlayers = list;
+                const lbEl = document.getElementById('screen-leaderboard');
+                if (lbEl && !lbEl.classList.contains('hidden')) {
+                    renderLeaderboardModal();
+                }
+            } catch (err) {
+                console.error('Sıralama çekme hatası:', err);
+            }
+        }
+
+        window._fbSync = (force) => {
+            if (!fbReady || !fbCurrentUid) return;
+            saveSessionToFirestore(force);
+        };
+
+        window._fbRegisterEmail = async (email, pass, nick, provider) => {
+            fbIgnoreNextAuth = true;
+            try {
+                const cred = await createUserWithEmailAndPassword(auth, email, pass);
+                fbCurrentUid = cred.user.uid;
+                window._fbCurrentUid = cred.user.uid;
+                currentSession = {
+                    ...currentSession,
+                    id: cred.user.uid,
+                    email,
+                    username: nick,
+                    provider,
+                    isRegistered: true,
+                    clientUpdatedAt: Date.now()
+                };
+                fbReady = true;
+                await saveSessionToFirestore(true);
+                refreshRemoteLeaderboard(true);
+                return { ok: true };
+            } catch (err) {
+                return { ok: false, message: translateAuthError(err.code) };
+            } finally {
+                fbIgnoreNextAuth = false;
+            }
+        };
+
+        window._fbLoginEmail = async (email, pass, provider) => {
+            fbIgnoreNextAuth = true;
+            try {
+                const cred = await signInWithEmailAndPassword(auth, email, pass);
+                fbCurrentUid = cred.user.uid;
+                window._fbCurrentUid = cred.user.uid;
+                currentSession.email = email;
+                currentSession.provider = provider;
+                currentSession.isRegistered = true;
+                await loadSessionFromFirestore(cred.user.uid, true);
+                fbReady = true;
+                refreshRemoteLeaderboard(true);
+                return { ok: true };
+            } catch (err) {
+                return { ok: false, message: translateAuthError(err.code) };
+            } finally {
+                fbIgnoreNextAuth = false;
+            }
+        };
+
+        window._fbSignOut = async () => {
+            fbReady = false;
+            fbCurrentUid = null;
+            window._fbCurrentUid = null;
+            try {
+                await signOut(auth);
+            } catch (err) {
+                console.error('Çıkış hatası:', err);
+            }
+        };
+
+        onAuthStateChanged(auth, async (user) => {
+            if (fbIgnoreNextAuth) return;
+            if (user) {
+                fbCurrentUid = user.uid;
+                window._fbCurrentUid = user.uid;
+                await loadSessionFromFirestore(user.uid, false);
+                fbReady = true;
+                refreshRemoteLeaderboard(true);
+            } else {
+                fbReady = false;
+                fbCurrentUid = null;
+                window._fbCurrentUid = null;
+                signInAnonymously(auth).catch((err) => {
+                    console.error('Anonim giriş hatası:', err);
+                });
+            }
+        });
+
+        document.getElementById('btn-open-leaderboard').addEventListener('click', () => {
+            refreshRemoteLeaderboard();
+        });
+        document.getElementById('btn-go-leaderboard').addEventListener('click', () => {
+            refreshRemoteLeaderboard();
+        });
+         // =====================================================================
+        // 16. FIREBASE AUTHENTICATION & FIRESTORE ENTEGRASYONU
+        // =====================================================================
+        const firebaseConfig = {
+            apiKey: "BURAYA_API_KEY_GELECEK",
+            authDomain: "BURAYA_AUTH_DOMAIN_GELECEK",
+            projectId: "BURAYA_PROJECT_ID_GELECEK",
+            storageBucket: "BURAYA_STORAGE_BUCKET_GELECEK",
+            messagingSenderId: "BURAYA_SENDER_ID_GELECEK",
+            appId: "BURAYA_APP_ID_GELECEK"
+        };
+
+        const fbApp = initializeApp(firebaseConfig);
+        const auth = getAuth(fbApp);
+        const db = getFirestore(fbApp);
+
+        let fbCurrentUid = null;
+        let fbReady = false;
+        let fbIgnoreNextAuth = false;
+        let lastLbFetchTs = 0;
+
+        window._fbCurrentUid = null;
+        window._fbRemotePlayers = [];
+
+        function translateAuthError(code) {
+            switch (code) {
+                case 'auth/email-already-in-use':
+                    return 'Bu e-posta zaten kayıtlı. Giriş Yap sekmesini dene.';
+                case 'auth/invalid-credential':
+                case 'auth/wrong-password':
+                case 'auth/user-not-found':
+                    return 'E-posta veya şifre hatalı.';
+                case 'auth/weak-password':
+                    return 'Şifre en az 6 karakter olmalıdır.';
+                case 'auth/invalid-email':
+                    return 'Lütfen geçerli bir e-posta adresi girin.';
+                case 'auth/operation-not-allowed':
+                    return 'Firebase Console üzerinden E-posta/Şifre girişini aktif et.';
+                case 'auth/too-many-requests':
+                    return 'Çok fazla deneme yapıldı. Biraz bekleyip tekrar dene.';
+                default:
+                    return 'Giriş/Kayıt sırasında hata oluştu. Bilgilerini kontrol et.';
+            }
+        }
+
+        async function saveSessionToFirestore(force = false) {
+            if (!force || !fbCurrentUid) return;
+            try {
+                const userRef = doc(db, 'users', fbCurrentUid);
+                await setDoc(userRef, {
+                    skor: Math.floor(currentSession.highScore || 0),
+                    bestDist: Math.floor(currentSession.bestDist || 0),
+                    coins: Math.floor(currentSession.coins || 0),
+                    username: String(currentSession.username || 'Misafir Kaşif').slice(0, 18),
+                    provider: currentSession.provider || 'Misafir',
+                    isRegistered: Boolean(currentSession.isRegistered),
+                    selectedSkin: currentSession.selectedSkin || 'ege',
+                    unlockedSkins: currentSession.unlockedSkins || ['ege'],
+                    gearCharges: currentSession.gearCharges || {},
+                    equippedGear: currentSession.equippedGear || null,
+                    quests: currentSession.quests || createDefaultQuests(),
+                    lastFreeWheelTs: currentSession.lastFreeWheelTs || 0,
+                    clientUpdatedAt: currentSession.clientUpdatedAt || Date.now(),
+                    updatedAt: serverTimestamp()
+                }, { merge: true });
+            } catch (err) {
+                console.error('Firestore kayıt hatası:', err);
+            }
+        }
+
+        async function loadSessionFromFirestore(uid, forceFromCloud = false) {
+            try {
+                const userRef = doc(db, 'users', uid);
+                const snap = await getDoc(userRef);
+
+                if (snap.exists()) {
+                    const data = snap.data();
+                    const cloudScore = Number(data.skor) || 0;
+                    const cloudDist = Number(data.bestDist) || 0;
+                    const cloudTime = Number(data.clientUpdatedAt) || 0;
+                    const localTime = Number(currentSession.clientUpdatedAt) || 0;
+
+                    if (forceFromCloud) {
+                        currentSession.id = uid;
+                        currentSession.username = String(data.username || currentSession.username || 'Oyuncu').replace(/[<>]/g, '').slice(0, 18);
+                        currentSession.email = (auth.currentUser && auth.currentUser.email) ? auth.currentUser.email : (currentSession.email || '');
+                        currentSession.provider = data.provider || 'E-posta';
+                        currentSession.isRegistered = Boolean(auth.currentUser && !auth.currentUser.isAnonymous);
+                        currentSession.highScore = cloudScore;
+                        currentSession.bestDist = cloudDist;
+                        if (typeof data.coins === 'number') currentSession.coins = data.coins;
+                        if (data.selectedSkin) currentSession.selectedSkin = data.selectedSkin;
+                        if (Array.isArray(data.unlockedSkins) && data.unlockedSkins.length > 0) {
+                            currentSession.unlockedSkins = data.unlockedSkins;
+                        }
+                        if (data.gearCharges && typeof data.gearCharges === 'object') currentSession.gearCharges = data.gearCharges;
+                        currentSession.equippedGear = data.equippedGear || null;
+                        if (Array.isArray(data.quests) && data.quests.length === 3) currentSession.quests = data.quests;
+                        if (typeof data.lastFreeWheelTs === 'number') currentSession.lastFreeWheelTs = data.lastFreeWheelTs;
+                        currentSession.clientUpdatedAt = cloudTime || Date.now();
+                    } else {
+                        currentSession.highScore = Math.max(currentSession.highScore || 0, cloudScore);
+                        currentSession.bestDist = Math.max(currentSession.bestDist || 0, cloudDist);
+                        if (Array.isArray(data.unlockedSkins)) {
+                            currentSession.unlockedSkins = Array.from(new Set([...(currentSession.unlockedSkins || ['ege']), ...data.unlockedSkins]));
+                        }
+                        if (cloudTime > localTime) {
+                            if (typeof data.coins === 'number') currentSession.coins = data.coins;
+                            if (data.username) currentSession.username = String(data.username).replace(/[<>]/g, '').slice(0, 18);
+                            if (data.selectedSkin) currentSession.selectedSkin = data.selectedSkin;
+                            if (data.gearCharges && typeof data.gearCharges === 'object') currentSession.gearCharges = data.gearCharges;
+                            currentSession.equippedGear = data.equippedGear || null;
+                            if (Array.isArray(data.quests) && data.quests.length === 3) currentSession.quests = data.quests;
+                            if (typeof data.lastFreeWheelTs === 'number') currentSession.lastFreeWheelTs = data.lastFreeWheelTs;
+                            currentSession.clientUpdatedAt = cloudTime;
+                        }
+                    }
+
+                    localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(currentSession));
+                    applyCostumeAndGear(currentSession.selectedSkin, currentSession.equippedGear);
+                    updateHomeProfileUI();
+
+                    if (!forceFromCloud && (Math.floor(currentSession.highScore) > cloudScore || typeof data.skor !== 'number')) {
+                        await saveSessionToFirestore(true);
+                    }
+                } else {
+                    await saveSessionToFirestore(true);
+                }
+            } catch (err) {
+                console.error('Firestore okuma hatası:', err);
+            }
+        }
+
+        async function refreshRemoteLeaderboard(force = false) {
+            const now = Date.now();
+            if (!force && now - lastLbFetchTs < 15000) return;
+            lastLbFetchTs = now;
+            try {
+                const q = query(collection(db, 'users'), orderBy('skor', 'desc'), limit(25));
+                const snap = await getDocs(q);
+                const list = [];
+                snap.forEach((docSnap) => {
+                    const d = docSnap.data();
+                    list.push({
+                        id: docSnap.id,
+                        name: String(d.username || 'Kaşif').replace(/[<>]/g, '').slice(0, 18),
+                        provider: String(d.provider || 'Misafir').replace(/[<>]/g, ''),
+                        score: Number(d.skor) || 0,
+                        dist: Number(d.bestDist) || 0,
+                        skin: d.selectedSkin || 'ege',
+                        isMe: false
+                    });
+                });
+                window._fbRemotePlayers = list;
+                const lbEl = document.getElementById('screen-leaderboard');
+                if (lbEl && !lbEl.classList.contains('hidden')) {
+                    renderLeaderboardModal();
+                }
+            } catch (err) {
+                console.error('Sıralama çekme hatası:', err);
+            }
+        }
+
+        window._fbSync = (force) => {
+            if (!fbReady || !fbCurrentUid) return;
+            saveSessionToFirestore(force);
+        };
+
+        window._fbRegisterEmail = async (email, pass, nick, provider) => {
+            fbIgnoreNextAuth = true;
+            try {
+                const cred = await createUserWithEmailAndPassword(auth, email, pass);
+                fbCurrentUid = cred.user.uid;
+                window._fbCurrentUid = cred.user.uid;
+                currentSession = {
+                    ...currentSession,
+                    id: cred.user.uid,
+                    email,
+                    username: nick,
+                    provider,
+                    isRegistered: true,
+                    clientUpdatedAt: Date.now()
+                };
+                fbReady = true;
+                await saveSessionToFirestore(true);
+                refreshRemoteLeaderboard(true);
+                return { ok: true };
+            } catch (err) {
+                return { ok: false, message: translateAuthError(err.code) };
+            } finally {
+                fbIgnoreNextAuth = false;
+            }
+        };
+
+        window._fbLoginEmail = async (email, pass, provider) => {
+            fbIgnoreNextAuth = true;
+            try {
+                const cred = await signInWithEmailAndPassword(auth, email, pass);
+                fbCurrentUid = cred.user.uid;
+                window._fbCurrentUid = cred.user.uid;
+                currentSession.email = email;
+                currentSession.provider = provider;
+                currentSession.isRegistered = true;
+                await loadSessionFromFirestore(cred.user.uid, true);
+                fbReady = true;
+                refreshRemoteLeaderboard(true);
+                return { ok: true };
+            } catch (err) {
+                return { ok: false, message: translateAuthError(err.code) };
+            } finally {
+                fbIgnoreNextAuth = false;
+            }
+        };
+
+        window._fbSignOut = async () => {
+            fbReady = false;
+            fbCurrentUid = null;
+            window._fbCurrentUid = null;
+            try {
+                await signOut(auth);
+            } catch (err) {
+                console.error('Çıkış hatası:', err);
+            }
+        };
+
+        onAuthStateChanged(auth, async (user) => {
+            if (fbIgnoreNextAuth) return;
+            if (user) {
+                fbCurrentUid = user.uid;
+                window._fbCurrentUid = user.uid;
+                await loadSessionFromFirestore(user.uid, false);
+                fbReady = true;
+                refreshRemoteLeaderboard(true);
+            } else {
+                fbReady = false;
+                fbCurrentUid = null;
+                window._fbCurrentUid = null;
+                signInAnonymously(auth).catch((err) => {
+                    console.error('Anonim giriş hatası:', err);
+                });
+            }
+        });
+
+        document.getElementById('btn-open-leaderboard').addEventListener('click', () => {
+            refreshRemoteLeaderboard();
+        });
+        document.getElementById('btn-go-leaderboard').addEventListener('click', () => {
+            refreshRemoteLeaderboard();
+        });
+
 </script>
 </body>
                                                                                           </html>
